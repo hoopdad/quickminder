@@ -130,6 +130,9 @@ new PackageReferences should introduce reviewed lock files. Setup ensures .NET 1
 is available; without a global.json the runner can select a compatible newer
 installed SDK (the hosted proof used 11.0.101). The selected SDK is recorded per
 build, while the actual bundled runtime is independently verified as .NET 10.
+The release build explicitly selects Microsoft's current supported `latest-runtime`
+as `RuntimeFrameworkVersion`; it does not trust a hosted SDK's older default pack
+version. Both runtime pack identities are then verified from the actual bundle.
 Dependabot does not update downloaded scanner binaries: review their pins monthly.
 NuGet sources remain runner/user configured; an unavailable feed must be repaired,
 not bypassed with an unapproved registry. No external signing service purchase,

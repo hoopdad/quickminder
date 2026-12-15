@@ -47,15 +47,24 @@ try {
             (Get-FileHash $preparedExe).Hash.ToLowerInvariant() -ne $prepared.payloadSha256) {
             throw 'Prepared payload is not the verified candidate from this exact clean source/version.'
         }
+        $runtimePatch = $prepared.runtimeFrameworkVersion
         Copy-Item $preparedExe (Join-Path $payload 'Quickminder.exe')
         Copy-Item (Join-Path $PreparedBuildDirectory 'release-record.json') (Join-Path $output 'candidate-record.json')
     } else {
         if ($SigningCertificateThumbprint) { throw 'Signing requires a separate verified candidate; never run application tests with signing credentials.' }
+        $runtimeMetadata = Invoke-RestMethod 'https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json'
+        $runtimeMetadata | ConvertTo-Json -Depth 50 | Set-Content (Join-Path $output 'runtime-selection.json')
+        $runtimePatch = $runtimeMetadata.'latest-runtime'
+        if ($runtimePatch -notmatch '^10\.0\.\d+$' -or
+            $runtimeMetadata.'support-phase' -notin @('active', 'maintenance') -or
+            [DateTime]$runtimeMetadata.'eol-date' -le [DateTime]::UtcNow) {
+            throw 'Cannot select a supported .NET 10 servicing patch.'
+        }
         & dotnet run --project tests\Quickminder.Tests -c Release *> (Join-Path $output 'tests.log')
         if ($LASTEXITCODE -ne 0) { throw "Regression checks failed. See $output\tests.log" }
         & dotnet publish src\Quickminder -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-            -p:DebugType=None "-p:Version=$Version" -o $payload *> (Join-Path $output 'publish.log')
+            -p:DebugType=None "-p:Version=$Version" "-p:RuntimeFrameworkVersion=$runtimePatch" -o $payload *> (Join-Path $output 'publish.log')
         if ($LASTEXITCODE -ne 0) { throw "Publish failed. See $output\publish.log" }
     }
     $files = @(Get-ChildItem $payload -File -Recurse)
@@ -180,6 +189,7 @@ try {
         sourceDirty = [bool]$changes
         builtUtc = [DateTime]::UtcNow.ToString('o')
         dotnetSdk = $sdk.Trim()
+        runtimeFrameworkVersion = $runtimePatch
         payloadSha256 = (Get-FileHash (Join-Path $payload 'Quickminder.exe')).Hash.ToLowerInvariant()
         runtime = 'win-x64'
         configuration = 'Release; self-contained; single-file; native libraries self-extract'
