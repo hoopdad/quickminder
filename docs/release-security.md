@@ -11,8 +11,14 @@ Candidates are Actions artifacts only, never public releases.
 `Security maintenance` runs source audit and C# CodeQL on PRs/main, plus daily
 (08:17 UTC) and manual scans of the latest stable release. Source checks explicitly
 audit direct/transitive NuGet packages, probe all NuGet vulnerability index pages,
-query library updates, and separately match the MSBuild WiX SDK against NuGet
-advisory version ranges. Restore errors and NU1900/NU1905 fail closed.
+query library updates, and separately match the MSBuild WiX SDK and its physically
+bundled .NET tool dependencies against NuGet advisory version ranges. Metadata-only
+framework dependencies are not mistaken for shipped tool DLLs. WiX's feed version
+index and each scanner's upstream release metadata expose available tool updates
+in job summaries and retained JSON; they do not authorize a major/license change.
+Restore errors and NU1900/NU1905 fail closed. Empty incremental NuGet pages are
+valid only with a nonempty complete dataset; the newest advisory update must be
+within 14 days, otherwise monitoring explicitly reports stale metadata.
 Weekly Dependabot PRs cover NuGet and commit-pinned Actions; review SDK/tool pins
 and their upstream release notes too. No auto-merge is configured.
 
@@ -65,8 +71,9 @@ gh run watch <run-id> --exit-status
 ```
 
 Use fresh output directories for retries. Security-script regression tests reject
-path traversal, out-of-bounds offsets, unknown/compressed bundle formats and absent
-signing credentials. They do not create certificates or publish releases.
+path traversal, out-of-bounds offsets, unknown/compressed bundle formats, empty or
+stale advisory datasets, unchecksummed extra publication assets and absent signing
+credentials. They do not create certificates or publish releases.
 
 ## Protected signed publication
 

@@ -27,7 +27,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ inputs.version || '0.1.1' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
@@ -62,7 +62,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           .\scripts\Test-PackageSecurity.ps1 -Executable "artifacts\release\$env:RELEASE_VERSION\payload\Quickminder.exe" -OutputDirectory artifacts\security\candidate
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-candidate
           if-no-files-found: error
@@ -76,7 +76,7 @@ jobs:
             artifacts/security/candidate/package-inventory.json
       - name: Retain diagnostics even on failure
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-evidence
           path: |
@@ -98,13 +98,13 @@ jobs:
     env:
       RELEASE_VERSION: ${{ inputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned-candidate
           path: candidate
@@ -131,18 +131,20 @@ jobs:
           foreach ($file in @('sbom.cdx.json', 'package-inventory.json')) {
             '{0}  {1}' -f (Get-FileHash "$directory\$file").Hash.ToLowerInvariant(), $file | Add-Content "$directory\SHA256SUMS.txt"
           }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-release
           path: |
             artifacts/signed/*/*.msi
             artifacts/signed/*/*-portable.zip
-            artifacts/signed/*/*.json
+            artifacts/signed/*/release-record.json
+            artifacts/signed/*/sbom.cdx.json
+            artifacts/signed/*/package-inventory.json
             artifacts/signed/*/SHA256SUMS.txt
           if-no-files-found: error
       - name: Retain signing diagnostics
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signing-evidence
           path: |
@@ -165,7 +167,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-release
           path: release-assets
@@ -179,6 +181,8 @@ jobs:
             throw 'Release is not the verified signed payload at exact main HEAD.'
           }
           $expected = @("Quickminder-$env:RELEASE_VERSION-win-x64.msi", "Quickminder-$env:RELEASE_VERSION-win-x64-portable.zip", 'release-record.json', 'sbom.cdx.json', 'package-inventory.json')
+          $actual = @(Get-ChildItem $directory -File -Recurse | ForEach-Object { $_.FullName.Substring($directory.Length + 1) })
+          if (Compare-Object @($expected + 'SHA256SUMS.txt' | Sort-Object) @($actual | Sort-Object)) { throw 'Unexpected release asset set.' }
           $seen = @()
           foreach ($line in Get-Content "$directory\SHA256SUMS.txt") {
             $hash, $name = $line -split '  ', 2
@@ -205,7 +209,8 @@ jobs:
         shell: pwsh
         run: |
           $directory = Join-Path $PWD "release-assets\$env:RELEASE_VERSION"
-          $assets = @(Get-ChildItem $directory -File | Select-Object -ExpandProperty FullName)
+          $assets = @("Quickminder-$env:RELEASE_VERSION-win-x64.msi", "Quickminder-$env:RELEASE_VERSION-win-x64-portable.zip", 'release-record.json', 'sbom.cdx.json', 'package-inventory.json', 'SHA256SUMS.txt') |
+            ForEach-Object { Join-Path $directory $_ }
           $notes = "Signed Windows x64 MSI and portable ZIP. Exit Quickminder before upgrading. Uninstall preserves notes/preferences. Includes self-contained .NET; see SBOM, runtime inventory, SHA256SUMS and release record. Source: $env:GITHUB_SHA. Known-advisory scans are not exhaustive."
           gh release create "v$env:RELEASE_VERSION" @assets --target $env:GITHUB_SHA --title "Quickminder $env:RELEASE_VERSION" --notes $notes --latest
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed; inspect before retrying.' }

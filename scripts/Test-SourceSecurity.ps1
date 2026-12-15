@@ -40,6 +40,7 @@ if ($resource.Count -ne 1) { throw 'NuGet vulnerability resource is unavailable.
 $pages = Invoke-RestMethod $resource[0].'@id'
 if ($pages.Count -eq 0) { throw 'NuGet returned an empty vulnerability index.' }
 $health = @()
+$advisoryData = @()
 $advisoryPackageCount = 0
 foreach ($page in $pages) {
     $advisories = (Invoke-WebRequest $page.'@id').Content | ConvertFrom-Json -AsHashtable
@@ -47,21 +48,17 @@ foreach ($page in $pages) {
     # An empty incremental page is valid; the complete base must still contain data.
     $advisoryPackageCount += $advisories.Count
     $health += @{ url = $page.'@id'; updated = $page.'@updated'; packages = $advisories.Count }
-    # MSBuild SDK packages are outside normal PackageReference audit coverage.
-    foreach ($finding in @($advisories['wixtoolset.sdk'])) {
-        if ($null -eq $finding) { continue }
-        # Ask NuGet's own version range implementation below; never compare ranges as strings.
-        $nugetAssembly = Get-ChildItem (Join-Path (Split-Path (Get-Command dotnet).Source) 'sdk') -Filter NuGet.Versioning.dll -Recurse |
-            Sort-Object FullName -Descending | Select-Object -First 1
-        if (!$nugetAssembly) { throw 'NuGet.Versioning is unavailable for SDK advisory matching.' }
-        Add-Type -Path $nugetAssembly.FullName
-        if ([NuGet.Versioning.VersionRange]::Parse($finding.versions).Satisfies([NuGet.Versioning.NuGetVersion]::Parse($wixVersion))) {
-            $finding | ConvertTo-Json -Depth 10 | Add-Content "$output\wix-advisories.jsonl"
-            if ([int]$finding.severity -ge 2) { $failures.Add("WiX SDK ${wixVersion}: $($finding.url)") }
-        }
-    }
+    $advisoryData += $advisories
 }
 if ($advisoryPackageCount -eq 0) { throw 'NuGet advisory dataset is empty.' }
+$latestAdvisoryUpdate = $health | ForEach-Object {
+    $updated = [DateTimeOffset]::MinValue
+    if (![DateTimeOffset]::TryParse($_.updated, [ref]$updated) -or $updated -gt [DateTimeOffset]::UtcNow.AddDays(1)) {
+        throw 'NuGet advisory update timestamp is invalid.'
+    }
+    $updated
+} | Sort-Object -Descending | Select-Object -First 1
+if ($latestAdvisoryUpdate -lt [DateTimeOffset]::UtcNow.AddDays(-14)) { throw 'NuGet advisory metadata is stale (more than 14 days).' }
 @{ checkedUtc = [DateTime]::UtcNow.ToString('o'); serviceIndex = $NuGetServiceIndex; advisoryPages = $health; wixSdk = $wixVersion } |
     ConvertTo-Json -Depth 10 | Set-Content "$output\feed-health.json"
 
@@ -89,5 +86,44 @@ foreach ($project in $projects) {
     }
     & dotnet list $project package --outdated --include-transitive --format json *> "$output\$name-updates.json"
     if ($LASTEXITCODE -ne 0) { $failures.Add("$name update discovery failed") }
+}
+
+# SDK-bundled tools are outside PackageReference audit. Inspect the actual .NET
+# tool assets, not metadata-only framework dependencies supplied by the host.
+$globalPackages = & dotnet nuget locals global-packages --list --force-english-output
+if ($LASTEXITCODE -ne 0 -or $globalPackages -notmatch '^global-packages:\s*(.+)$') { throw 'Cannot locate restored WiX SDK.' }
+$sdkTools = Join-Path $Matches[1] "wixtoolset.sdk\$wixVersion\tools\net6.0"
+$manifests = @(Get-ChildItem $sdkTools -Filter *.deps.json)
+if (!$manifests.Count) { throw 'WiX tool dependency manifests are missing; review SDK layout changes.' }
+$toolPackages = @{ "wixtoolset.sdk/$wixVersion" = @{ id = 'wixtoolset.sdk'; version = $wixVersion } }
+foreach ($manifest in $manifests) {
+    $toolDeps = Get-Content $manifest.FullName -Raw | ConvertFrom-Json -AsHashtable
+    foreach ($target in $toolDeps.targets.Values) {
+        foreach ($identity in $target.Keys) {
+            $assets = @($target[$identity].runtime.Keys) + @($target[$identity].runtimeTargets.Keys)
+            $present = @($assets | Where-Object { $_ -and (Test-Path (Join-Path $sdkTools ([IO.Path]::GetFileName($_)))) })
+            if ($present.Count) {
+                $id, $version = $identity -split '/', 2
+                $toolPackages[$identity] = @{ id = $id; version = $version; assets = $present }
+            }
+        }
+    }
+}
+if ($toolPackages.Count -lt 2) { throw 'WiX tool inventory is incomplete.' }
+$toolPackages.Values | ConvertTo-Json -Depth 10 | Set-Content "$output\wix-tool-components.json"
+foreach ($package in $toolPackages.Values) {
+    foreach ($advisories in $advisoryData) {
+        foreach ($finding in @($advisories[$package.id.ToLowerInvariant()])) {
+            if ($null -eq $finding) { continue }
+            $nugetAssembly = Get-ChildItem (Join-Path (Split-Path (Get-Command dotnet).Source) 'sdk') -Filter NuGet.Versioning.dll -Recurse |
+                Sort-Object FullName -Descending | Select-Object -First 1
+            if (!$nugetAssembly) { throw 'NuGet.Versioning is unavailable for SDK advisory matching.' }
+            Add-Type -Path $nugetAssembly.FullName
+            if ([NuGet.Versioning.VersionRange]::Parse($finding.versions).Satisfies([NuGet.Versioning.NuGetVersion]::Parse($package.version))) {
+                @{ package = $package; advisory = $finding } | ConvertTo-Json -Depth 10 -Compress | Add-Content "$output\wix-advisories.jsonl"
+                if ([int]$finding.severity -ge 2) { $failures.Add("WiX tool $($package.id)/$($package.version): $($finding.url)") }
+            }
+        }
+    }
 }
 if ($failures.Count) { throw ($failures -join "`n") }
