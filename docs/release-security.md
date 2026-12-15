@@ -76,14 +76,24 @@ path traversal, out-of-bounds offsets, unknown/compressed bundle formats, empty
 advisory datasets, unchecksummed extra publication assets and absent signing
 credentials. They do not create certificates or publish releases.
 
-## Protected signed publication
+## Protected publication with explicit signing policy
 
 Review and merge the candidate changes first. Dispatch `Windows installer` from
 **main**, set a new three-part version and `publish=true`. Never overwrite released
-bytes. A release-signing environment approval is required; its repository
+bytes. The manual `signing` choice defaults to **unsigned**; choose **signed**
+explicitly when signing prerequisites are provisioned. Neither choice publishes
+anything unless `publish=true` is also selected. A release-signing environment
+approval is required for either mode; its repository
 configuration must restrict deployment to main with a maintainer reviewer.
 
-Provision these **environment** prerequisites out of band:
+Unsigned preparation verifies the same-run candidate's main source/version,
+complete checksum manifest, release record and payload hash, then preserves the
+verified MSI, ZIP and EXE bytes exactly. It records `signingMode=unsigned` and an
+explicit unsigned warning. Final scanning, checksums, provenance and release gates
+are identical to signed mode. Unsigned does not provide an Authenticode publisher
+identity; Windows or organizational policies may warn or block installation.
+
+For **signed** mode only, provision these **environment** prerequisites out of band:
 
 | Kind | Name | Purpose |
 | --- | --- | --- |
@@ -92,24 +102,28 @@ Provision these **environment** prerequisites out of band:
 | Variable | `RELEASE_CERT_THUMBPRINT` | Expected publisher certificate SHA-1 thumbprint |
 | Variable | `RELEASE_TIMESTAMP_URL` | Approved HTTPS RFC3161 timestamp endpoint |
 
-No signing material is provisioned by this change. Without it, signed publication
-fails explicitly before packaging, and no unsigned fallback is allowed.
+No signing material is provisioned by this change. Without it, a signed request
+fails explicitly before packaging, and no unsigned fallback is allowed. An
+explicit unsigned request does not read or require these credentials.
 The branch candidate verifies all credential-free build paths; a real signed
 publication remains unverified until the owner provisions these prerequisites.
 
-The signing job consumes the verified candidate from the same workflow run and
+The protected preparation job consumes the verified candidate from the same workflow run and
 exact clean source/version, verifies its payload hash, and never executes app/tests.
 It imports the certificate into the ephemeral runner's current-user store, signs
 the EXE **before** packaging, rebuilds MSI, signs MSI **after** packaging, verifies
 both using Windows SDK signtool and Authenticode (publisher and timestamp required),
 then verifies extraction. Certificate/private key and PFX cleanup runs in `finally`.
 Only the reviewed pinned WiX packaging tool runs while the certificate is present.
-The final signed EXE is rescanned and the final SBOM/inventory are checksummed.
+The final EXE is rescanned in either mode and the final SBOM/inventory are
+checksummed; `signingMode` is retained in the release record and package inventory.
 
 Publication has no checkout and executes no generated application code. It
-revalidates checksums, signed release record, exact current main HEAD and unused
-tag/version, attests final asset bytes with GitHub build provenance, and creates a
-new immutable release. It never uses `--clobber`. A failed/interrupted publication
+revalidates checksums, explicit signing policy, exact current main HEAD and unused
+tag/version, attests final asset bytes with GitHub build provenance, and uploads a
+draft release with clearly labeled signing status. It verifies every draft
+asset's GitHub digest and rechecks main before finalizing a new immutable release.
+It never uses `--clobber`. A failed/interrupted publication
 requires inspection of existing tags/assets before any retry. Signing proves
 publisher identity; GitHub provenance proves workflow custody; neither proves
 absence of vulnerabilities.

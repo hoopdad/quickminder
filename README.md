@@ -176,8 +176,9 @@ described in the [security policy](SECURITY.md) and
 [release security runbook](docs/release-security.md).
 
 After review and merge, publication from exact current `main` requires explicit
-`publish=true`, protected environment approval, a provisioned trusted signing
-certificate, timestamp verification, current security checks, completed ICE
-validation and final-asset attestations. No signing material is configured yet:
-signed publication is blocked until the owner provisions it. Existing unsigned
-release bytes are not replaced.
+`publish=true`, protected environment approval, current security checks, completed
+ICE validation and final-asset attestations. The manual `signing` choice defaults
+to **unsigned**, clearly labeled in the release title, notes and machine records.
+Choose **signed** only with a provisioned trusted certificate and timestamp
+service; a signing failure never falls back to unsigned. Draft asset digests are
+verified before immutable publication. Existing release bytes are not replaced.
