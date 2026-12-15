@@ -1,0 +1,119 @@
+name: Security maintenance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Source dependency audit
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.x
+      - shell: pwsh
+        run: .\scripts\Test-SourceSecurity.ps1
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: source-security-evidence
+          path: artifacts/security/source
+          if-no-files-found: error
+          retention-days: 30
+
+  codeql:
+    name: CSharp CodeQL
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.x
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: csharp
+          build-mode: manual
+      - shell: pwsh
+        run: |
+          dotnet build Quickminder.slnx -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'CodeQL build failed.' }
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+
+  released:
+    name: Latest released payload audit
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Download and verify actual latest release assets
+        shell: pwsh
+        run: .\scripts\Test-LatestRelease.ps1
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: released-security-evidence
+          path: |
+            artifacts/security/released/**/*.json
+            artifacts/security/released/**/*.log
+            artifacts/security/released/**/*.jsonl
+            artifacts/security/released/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  report:
+    name: Update security maintenance issue
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: [source, codeql, released]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Maintain one issue instead of daily duplicates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULTS: ${{ toJSON(needs) }}
+        shell: pwsh
+        run: |
+          $results = $env:RESULTS | ConvertFrom-Json
+          $failed = @($results.PSObject.Properties | Where-Object { $_.Value.result -ne 'success' } | ForEach-Object Name)
+          $title = 'Security maintenance requires attention'
+          $issues = gh issue list --state all --search "`"$title`" in:title" --json number,title,author | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot find maintenance issue.' }
+          $issue = @($issues | Where-Object { $_.title -eq $title -and $_.author.login -eq 'github-actions[bot]' } | Select-Object -First 1)
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $body = "Latest check: $url`nFailing/incomplete checks: $($failed -join ', '). Review retained diagnostics; unavailable feeds are failures, not clean scans. No release bytes were changed."
+          if ($failed.Count -gt 0) {
+            if ($issue.Count) {
+              gh issue reopen $issue[0].number
+              if ($LASTEXITCODE -ne 0) { throw 'Cannot reopen maintenance issue.' }
+              gh issue edit $issue[0].number --body $body
+            } else { gh issue create --title $title --body $body }
+          } elseif ($issue.Count) { gh issue close $issue[0].number --comment "All maintenance checks passed: $url" }
+          if ($LASTEXITCODE -ne 0) { throw 'Maintenance issue update failed.' }
