@@ -31,7 +31,7 @@ $pages = Invoke-RestMethod $resource[0].'@id'
 if ($pages.Count -eq 0) { throw 'NuGet returned an empty vulnerability index.' }
 $health = @()
 foreach ($page in $pages) {
-    $advisories = Invoke-RestMethod $page.'@id' -AsHashtable
+    $advisories = (Invoke-WebRequest $page.'@id').Content | ConvertFrom-Json -AsHashtable
     if ($advisories.Count -eq 0) { throw "Empty advisory page: $($page.'@id')" }
     $health += @{ url = $page.'@id'; updated = $page.'@updated'; packages = $advisories.Count }
     # MSBuild SDK packages are outside normal PackageReference audit coverage.
