@@ -58,6 +58,8 @@ jobs:
         run: .\scripts\Test-SourceSecurity.ps1
       - name: Inventory and scan actual candidate bundle
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           .\scripts\Test-PackageSecurity.ps1 -Executable "artifacts\release\$env:RELEASE_VERSION\payload\Quickminder.exe" -OutputDirectory artifacts\security\candidate
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -117,6 +119,8 @@ jobs:
           .\scripts\Sign-Release.ps1 -Version $env:RELEASE_VERSION -PreparedBuildDirectory "candidate\release\$env:RELEASE_VERSION" -OutputDirectory "artifacts\signed\$env:RELEASE_VERSION"
       - name: Scan final signed payload and require complete verification
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $directory = "artifacts\signed\$env:RELEASE_VERSION"
           .\scripts\Test-PackageSecurity.ps1 -Executable "$directory\payload\Quickminder.exe" -OutputDirectory artifacts\security\signed

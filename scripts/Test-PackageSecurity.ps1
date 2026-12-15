@@ -16,6 +16,14 @@ $versions = @(
     @{ name = 'grype'; version = '0.122.1'; sha256 = '24e19d6378782d2da343b80c632e342bcdd3bd1bf44e415a0ff81cf85ce1043a' }
 )
 foreach ($tool in $versions) {
+    $latestJson = & gh api "repos/anchore/$($tool.name)/releases/latest"
+    if ($LASTEXITCODE -ne 0) { throw "Cannot discover $($tool.name) tool updates." }
+    $latestJson | Set-Content (Join-Path $output "$($tool.name)-upstream-release.json")
+    $latest = $latestJson | ConvertFrom-Json
+    if (!$latest.tag_name) { throw "Invalid $($tool.name) release metadata." }
+    $summary = "$($tool.name) pinned $($tool.version); latest upstream $($latest.tag_name). Tool upgrades require digest review."
+    Write-Output $summary
+    if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
     $archive = Join-Path $tools "$($tool.name).zip"
     Invoke-WebRequest "https://github.com/anchore/$($tool.name)/releases/download/v$($tool.version)/$($tool.name)_$($tool.version)_windows_amd64.zip" -OutFile $archive
     if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $tool.sha256) { throw "$($tool.name) checksum mismatch." }

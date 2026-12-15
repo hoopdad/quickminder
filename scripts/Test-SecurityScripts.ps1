@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $directory = Join-Path ([IO.Path]::GetTempPath()) "quickminder-security-$([Guid]::NewGuid().ToString('N'))"
 New-Item $directory -ItemType Directory | Out-Null
+$originalSummary = $env:GITHUB_STEP_SUMMARY
 try {
     function Write-Bundle([string]$Path, [string]$Entry, [long]$Offset = 40, [long]$Compressed = 0, [int]$Major = 6) {
         $stream = [IO.File]::Create($Path)
@@ -46,6 +47,41 @@ try {
         $blocked = $true
     }
     if (!$blocked -or (Test-Path "$directory\signed")) { throw 'Missing signing material did not fail closed.' }
-    'PASS: bundle extraction, traversal/bounds/format/compression rejection, absent signing credentials fail closed.'
+    # Exercise the real source-audit script with deterministic feed/CLI responses.
+    function dotnet {
+        $global:LASTEXITCODE = 0
+        if ($args[0] -eq 'list') { '{"projects":[{"frameworks":[{}]}]}' }
+    }
+    function Invoke-RestMethod([string]$Uri) {
+        if ($Uri.EndsWith('/index.json') -and !$Uri.Contains('wixtoolset')) {
+            return @{ resources = @(
+                @{ '@type' = 'VulnerabilityInfo/6.7.0'; '@id' = 'https://fixture.invalid/advisories' },
+                @{ '@type' = 'PackageBaseAddress/3.0.0'; '@id' = 'https://fixture.invalid/packages' }
+            ) }
+        }
+        if ($Uri.Contains('wixtoolset')) {
+            return @{ versions = @('5.0.2', '6.0.0') }
+        }
+        return @(@{ '@id' = 'https://fixture.invalid/base' }, @{ '@id' = 'https://fixture.invalid/delta' })
+    }
+    $feedFixture = @{ empty = $false }
+    $env:GITHUB_STEP_SUMMARY = Join-Path $directory 'fixture-summary.txt'
+    function Invoke-WebRequest([string]$Uri) {
+        if ($feedFixture.empty -or $Uri.EndsWith('/delta')) { return @{ Content = '{}' } }
+        return @{ Content = '{"fictional.package":[]}' }
+    }
+    & "$PSScriptRoot\Test-SourceSecurity.ps1" -OutputDirectory "$directory\healthy-feed" -NuGetServiceIndex 'https://fixture.invalid/index.json'
+    $feedFixture.empty = $true
+    $rejected = $false
+    try { & "$PSScriptRoot\Test-SourceSecurity.ps1" -OutputDirectory "$directory\empty-feed" -NuGetServiceIndex 'https://fixture.invalid/index.json' }
+    catch {
+        if ($_.Exception.Message -ne 'NuGet advisory dataset is empty.') { throw }
+        $rejected = $true
+    }
+    if (!$rejected) { throw 'All-empty advisory data was accepted.' }
+    'PASS: bundle bytes and unsafe-input rejection; absent signing blocked; healthy base/empty delta accepted; all-empty advisory feed rejected.'
 }
-finally { Remove-Item $directory -Recurse -Force }
+finally {
+    $env:GITHUB_STEP_SUMMARY = $originalSummary
+    Remove-Item $directory -Recurse -Force
+}

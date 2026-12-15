@@ -25,14 +25,27 @@ if (!$NuGetServiceIndex) {
 
 # Honor the configured feed/proxy and probe its actual advisory resource.
 $index = Invoke-RestMethod $NuGetServiceIndex
+$packageResource = @($index.resources | Where-Object { $_.'@type' -eq 'PackageBaseAddress/3.0.0' })
+if ($packageResource.Count -ne 1) { throw 'NuGet package version discovery is unavailable.' }
+$wixVersions = Invoke-RestMethod "$($packageResource[0].'@id'.TrimEnd('/'))/wixtoolset.sdk/index.json"
+if (!$wixVersions.versions -or $wixVersion -notin $wixVersions.versions) { throw 'Configured feed cannot resolve the pinned WiX SDK version.' }
+$wixVersions | ConvertTo-Json -Depth 10 | Set-Content "$output\wix-available-versions.json"
+$latestWix = $wixVersions.versions | Where-Object { $_ -match '^\d+\.\d+\.\d+$' } |
+    Sort-Object { [version]$_ } -Descending | Select-Object -First 1
+$wixSummary = "WiX SDK pinned $wixVersion; newest stable on configured feed: $latestWix. Major/license changes require owner review."
+Write-Output $wixSummary
+if ($env:GITHUB_STEP_SUMMARY) { $wixSummary | Add-Content $env:GITHUB_STEP_SUMMARY }
 $resource = @($index.resources | Where-Object { $_.'@type' -eq 'VulnerabilityInfo/6.7.0' })
 if ($resource.Count -ne 1) { throw 'NuGet vulnerability resource is unavailable.' }
 $pages = Invoke-RestMethod $resource[0].'@id'
 if ($pages.Count -eq 0) { throw 'NuGet returned an empty vulnerability index.' }
 $health = @()
+$advisoryPackageCount = 0
 foreach ($page in $pages) {
     $advisories = (Invoke-WebRequest $page.'@id').Content | ConvertFrom-Json -AsHashtable
-    if ($advisories.Count -eq 0) { throw "Empty advisory page: $($page.'@id')" }
+    if ($advisories -isnot [Collections.IDictionary]) { throw "Invalid advisory page: $($page.'@id')" }
+    # An empty incremental page is valid; the complete base must still contain data.
+    $advisoryPackageCount += $advisories.Count
     $health += @{ url = $page.'@id'; updated = $page.'@updated'; packages = $advisories.Count }
     # MSBuild SDK packages are outside normal PackageReference audit coverage.
     foreach ($finding in @($advisories['wixtoolset.sdk'])) {
@@ -48,6 +61,7 @@ foreach ($page in $pages) {
         }
     }
 }
+if ($advisoryPackageCount -eq 0) { throw 'NuGet advisory dataset is empty.' }
 @{ checkedUtc = [DateTime]::UtcNow.ToString('o'); serviceIndex = $NuGetServiceIndex; advisoryPages = $health; wixSdk = $wixVersion } |
     ConvertTo-Json -Depth 10 | Set-Content "$output\feed-health.json"
 
@@ -56,7 +70,7 @@ $projects = @('src\Quickminder\Quickminder.csproj', 'tests\Quickminder.Tests\Qui
 foreach ($project in $projects) {
     $name = [IO.Path]::GetFileNameWithoutExtension($project)
     & dotnet restore $project -p:NuGetAudit=true -p:NuGetAuditMode=all -p:NuGetAuditLevel=low `
-        '-p:WarningsAsErrors=NU1900;NU1905' *> "$output\$name-restore.log"
+        '-p:WarningsAsErrors=NU1900%3BNU1905' *> "$output\$name-restore.log"
     if ($LASTEXITCODE -ne 0) { $failures.Add("$name restore/audit failed"); continue }
     & dotnet list $project package --vulnerable --include-transitive --format json *> "$output\$name-audit.json"
     if ($LASTEXITCODE -ne 0) { $failures.Add("$name vulnerability query failed"); continue }
