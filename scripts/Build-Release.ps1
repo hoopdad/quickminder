@@ -198,6 +198,7 @@ try {
         iceValidation = $iceValidation
         iceWarnings = $iceWarnings
         signing = if ($SigningCertificateThumbprint) { "Authenticode SHA256; RFC3161 timestamp; trusted publisher $SigningCertificateThumbprint; EXE signed before packaging; MSI signed after packaging" } else { 'Unsigned candidate; not authorized for publication' }
+        signingMode = if ($SigningCertificateThumbprint) { 'signed' } else { 'unsigned' }
         signingCertificateThumbprint = $SigningCertificateThumbprint
         timestampServer = $TimestampServer
         artifacts = $artifacts

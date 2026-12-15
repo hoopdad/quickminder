@@ -21,6 +21,9 @@ triage the stable maintenance issue, evaluate applicability, rebuild from review
 main, and publish a new version with user-facing security guidance. No automatic
 suppression, unattended merge or release publication is enabled.
 
-Existing v0.1.0 packages are unsigned. Future publication requires a trusted
-timestamped EXE and MSI; missing signing prerequisites block publication, not
-unsigned test candidates. See [the runbook](docs/release-security.md).
+Existing v0.1.0 packages are unsigned. Manual publication supports an explicitly
+selected **unsigned** mode (the default), honestly labeled in release notes and
+machine records. Optional **signed** publication requires a trusted timestamped
+EXE and MSI; missing or invalid signing prerequisites fail that request without
+silently downgrading. Both modes retain security, integrity and provenance gates.
+See [the runbook](docs/release-security.md).

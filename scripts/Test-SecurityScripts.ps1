@@ -47,6 +47,52 @@ try {
         $blocked = $true
     }
     if (!$blocked -or (Test-Path "$directory\signed")) { throw 'Missing signing material did not fail closed.' }
+    $candidate = Join-Path $directory 'candidate'
+    New-Item "$candidate\payload" -ItemType Directory -Force | Out-Null
+    'fictional executable' | Set-Content "$candidate\payload\Quickminder.exe"
+    $assetNames = @('Quickminder-0.1.1-win-x64.msi', 'Quickminder-0.1.1-win-x64-portable.zip')
+    foreach ($name in $assetNames) { 'fictional package' | Set-Content "$candidate\$name" }
+    $candidateRecord = @{
+        version = '0.1.1'; sourceCommit = 'a' * 40; sourceBranch = 'main'; sourceDirty = $false
+        payloadSha256 = (Get-FileHash "$candidate\payload\Quickminder.exe").Hash.ToLowerInvariant()
+        signingMode = 'unsigned'; signing = 'Unsigned candidate; not authorized for publication'
+        signingCertificateThumbprint = ''; timestampServer = ''
+        iceValidation = 'WiX ICE validation completed.'
+        artifacts = @($assetNames | ForEach-Object { @{ name = $_; sha256 = (Get-FileHash "$candidate\$_").Hash.ToLowerInvariant() } })
+    }
+    $candidateRecord | ConvertTo-Json -Depth 10 | Set-Content "$candidate\release-record.json"
+    @($assetNames + 'release-record.json' | ForEach-Object {
+        '{0}  {1}' -f (Get-FileHash "$candidate\$_").Hash.ToLowerInvariant(), $_
+    }) | Set-Content "$candidate\SHA256SUMS.txt"
+    & "$PSScriptRoot\Prepare-Release.ps1" -Version 0.1.1 -CandidateDirectory $candidate -OutputDirectory "$directory\unsigned" -SourceCommit ('a' * 40)
+    $unsigned = Get-Content "$directory\unsigned\release-record.json" -Raw | ConvertFrom-Json
+    if ($unsigned.signingMode -ne 'unsigned' -or $unsigned.signing -notlike 'UNSIGNED; explicitly selected*' -or $unsigned.signingCertificateThumbprint) { throw 'Unsigned policy was not recorded honestly.' }
+    foreach ($name in $assetNames + 'payload\Quickminder.exe') {
+        if ((Get-FileHash "$directory\unsigned\$name").Hash -ne (Get-FileHash "$candidate\$name").Hash) { throw 'Unsigned preparation changed verified binary bytes.' }
+    }
+    foreach ($line in Get-Content "$directory\unsigned\SHA256SUMS.txt") {
+        $hash, $name = $line -split '  ', 2
+        if ((Get-FileHash "$directory\unsigned\$name").Hash.ToLowerInvariant() -ne $hash) { throw 'Unsigned final record checksum is incorrect.' }
+    }
+    foreach ($case in @('signed', 'wrong-source', 'tampered-package')) {
+        $rejected = $false
+        if ($case -eq 'tampered-package') { 'modified' | Add-Content "$candidate\$($assetNames[0])" }
+        try {
+            $mode = if ($case -eq 'signed') { 'signed' } else { 'unsigned' }
+            $commit = if ($case -eq 'wrong-source') { 'b' * 40 } else { 'a' * 40 }
+            & "$PSScriptRoot\Prepare-Release.ps1" -Version 0.1.1 -CandidateDirectory $candidate -OutputDirectory "$directory\prepare-$case" -Signing $mode -SourceCommit $commit
+        }
+        catch {
+            $expectedError = switch ($case) {
+                'signed' { 'Signed publication blocked: missing *' }
+                'wrong-source' { 'Candidate custody does not match*' }
+                'tampered-package' { 'Candidate checksum verification failed.' }
+            }
+            if ($_.Exception.Message -notlike $expectedError) { throw }
+            $rejected = $true
+        }
+        if (!$rejected -or (Test-Path "$directory\prepare-$case")) { throw "Release preparation did not fail closed: $case" }
+    }
     # Exercise the real source-audit script with deterministic feed/CLI responses.
     $fixtureSdk = Join-Path $directory 'packages\wixtoolset.sdk\5.0.2\tools\net6.0'
     New-Item $fixtureSdk -ItemType Directory -Force | Out-Null
@@ -117,7 +163,7 @@ try {
             if ($issue.Count -ne 1 -or $issue[0].number -ne 3) { throw 'Maintenance issue selector missed the existing Actions-owned issue.' }
         }
     }
-    'PASS: bundle/feed fail-closed checks, missing signing blocked, exact publication assets and both Actions issue-author formats.'
+    'PASS: bundle/feed checks, explicit unsigned custody/checksums, signed request cannot downgrade, exact publication assets and Actions issue identities.'
 }
 finally {
     $env:GITHUB_STEP_SUMMARY = $originalSummary
