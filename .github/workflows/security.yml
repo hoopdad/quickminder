@@ -109,7 +109,7 @@ jobs:
           $title = 'Security maintenance requires attention'
           $issues = gh issue list --state all --search "`"$title`" in:title" --json number,title,author | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw 'Cannot find maintenance issue.' }
-          $issue = @($issues | Where-Object { $_.title -eq $title -and $_.author.login -eq 'github-actions[bot]' } | Select-Object -First 1)
+          $issue = @($issues | Where-Object { $_.title -eq $title -and $_.author.is_bot -and $_.author.login -in @('app/github-actions', 'github-actions[bot]') } | Select-Object -First 1)
           $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           $body = "Latest check: $url`nFailing/incomplete checks: $($failed -join ', '). Review retained diagnostics; unavailable feeds are failures, not clean scans. No release bytes were changed."
           if ($failed.Count -gt 0) {

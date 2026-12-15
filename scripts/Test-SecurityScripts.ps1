@@ -102,7 +102,22 @@ try {
         $rejected = $true
     }
     if (!$rejected) { throw 'Publisher accepted an unchecksummed extra asset.' }
-    'PASS: bundle bytes and unsafe-input rejection; absent signing blocked; healthy base/empty delta accepted; all-empty advisory feed rejected.'
+    $reporter = Get-Content "$PSScriptRoot\..\.github\workflows\security.yml" -Raw
+    $selector = [regex]::Match($reporter, '(?m)^          \$issue = .+$').Value
+    if (!$selector) { throw 'Maintenance issue selector is missing.' }
+    $title = 'Security maintenance requires attention'
+    foreach ($login in @('app/github-actions', 'github-actions[bot]')) {
+        $issues = @(
+            @{ title = $title; number = 1; author = @{ login = 'someone'; is_bot = $false } },
+            @{ title = $title; number = 2; author = @{ login = 'app/unrelated-bot'; is_bot = $true } },
+            @{ title = $title; number = 3; author = @{ login = $login; is_bot = $true } }
+        )
+        & {
+            Invoke-Expression $selector
+            if ($issue.Count -ne 1 -or $issue[0].number -ne 3) { throw 'Maintenance issue selector missed the existing Actions-owned issue.' }
+        }
+    }
+    'PASS: bundle/feed fail-closed checks, missing signing blocked, exact publication assets and both Actions issue-author formats.'
 }
 finally {
     $env:GITHUB_STEP_SUMMARY = $originalSummary
