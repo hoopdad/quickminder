@@ -28,10 +28,16 @@
 - App and tests have no third-party packages; MSI packaging restores WiX SDK 5.0.2. Self-contained release packages include the runtime.
 - UI-change screenshot requirement: `.github\copilot-instructions.md`; capture steps and release procedure: `README.md`.
 - Release build: `.\scripts\Build-Release.ps1 -Version <major.minor.patch>`; validates tests, MSI and extracted payload hashes, writes checksums and source/configuration record.
-- `.github\workflows\release.yml`: PR package checks; manual publication from clean reviewed `main`, with full ICE validation and artifact integrity checks.
+- `.github\workflows\release.yml`: PR/main/branch-dispatch x64 candidates; protected main-only signed packaging and attested immutable publication.
+- `.github\workflows\security.yml`: PR/main NuGet audit + CodeQL; daily actual latest MSI/ZIP/bundled-runtime scans and stable issue reporting.
+- `.github\dependabot.yml`: weekly NuGet and pinned Actions update PRs.
+- `scripts\Test-SourceSecurity.ps1`: direct/transitive restore/audit, WiX SDK advisory ranges, feed health and update discovery.
+- `scripts\Expand-DotnetBundle.ps1`, `Test-PackageSecurity.ps1`, `Test-LatestRelease.ps1`: actual bundle extraction, component SBOM, Grype/runtime servicing checks and released-asset custody.
+- `scripts\Sign-Release.ps1`: protected-environment PFX lifecycle; build script signs EXE before packaging and MSI after.
+- `scripts\Test-SecurityScripts.ps1`: isolated malformed-bundle and missing-signing fail-closed regression checks.
+- `SECURITY.md`, `docs\release-security.md`: support/reporting policy, trust boundaries, signing prerequisites and hosted operations.
 
 ## Freshness
-Refreshed from app baseline `c8669fb` and this sample-data/screenshots/release change.
-Considered added `SampleNotes.cs`, `.github\copilot-instructions.md`, `docs\screenshots`,
-`installer\Package.wxs`, `installer\Quickminder.Installer.wixproj`, `scripts\Build-Release.ps1`
-and `.github\workflows\release.yml`.
+Refreshed from baseline `6a2c7be` and the release-security change. Considered added
+security/Dependabot workflows, six security/signing scripts, SECURITY.md and
+docs\release-security.md; updated release workflow/build and README. No app UI changes.

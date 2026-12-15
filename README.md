@@ -169,8 +169,15 @@ upgrade and component GUIDs stable. Signing requires a separately provisioned
 certificate; never commit signing keys.
 
 The **Windows installer** GitHub Actions workflow builds and checks packages on
-each PR. After review and merge, run it manually from `main` with the release
-version to publish the installer, ZIP, checksums and release record. Publication
-requires clean main source, matching artifact hashes and completed ICE validation
-on the Windows runner; local policy-blocked validation builds cannot be released
-through this workflow.
+each PR and main push. Manual dispatch defaults to an unsigned **candidate only**,
+also allowed on a feature branch; it never publishes a release. Source audits,
+CodeQL, bundled-runtime/component scans and daily latest-release monitoring are
+described in the [security policy](SECURITY.md) and
+[release security runbook](docs/release-security.md).
+
+After review and merge, publication from exact current `main` requires explicit
+`publish=true`, protected environment approval, a provisioned trusted signing
+certificate, timestamp verification, current security checks, completed ICE
+validation and final-asset attestations. No signing material is configured yet:
+signed publication is blocked until the owner provisions it. Existing unsigned
+release bytes are not replaced.

@@ -2,108 +2,218 @@ name: Windows installer
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
-        description: Three-part release version (without v)
+        description: Three-part candidate/release version (without v)
         required: true
-        default: 0.1.0
+        default: 0.1.1
         type: string
+      publish:
+        description: Sign and publish NEW release from reviewed main (requires protected signing environment)
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Windows x64 candidate
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
-      RELEASE_VERSION: ${{ inputs.version || '0.1.0' }}
+      RELEASE_VERSION: ${{ inputs.version || '0.1.1' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
-      - name: Check release source
+      - name: Validate publication source
         shell: pwsh
+        env:
+          PUBLISH: ${{ inputs.publish }}
         run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -ne 'refs/heads/main') {
-            throw 'Releases must be built from reviewed main source.'
+          if ($env:PUBLISH -eq 'true' -and $env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Publication requires reviewed main; branch dispatch is candidate-only.'
           }
       - name: Build and verify packages
         shell: pwsh
         run: |
+          .\scripts\Test-SecurityScripts.ps1
+          dotnet build Quickminder.slnx
+          if ($LASTEXITCODE -ne 0) { throw 'Solution build failed.' }
           .\scripts\Build-Release.ps1 -Version $env:RELEASE_VERSION
           $record = Get-Content "artifacts\release\$env:RELEASE_VERSION\release-record.json" -Raw | ConvertFrom-Json
           if ($record.sourceDirty -or $record.sourceCommit -ne $env:GITHUB_SHA) {
             throw 'Build did not use the exact clean checked-out source.'
           }
-          if ($record.iceValidation -ne 'WiX ICE validation completed.') {
-            throw $record.iceValidation
-          }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+          if ($record.iceValidation -ne 'WiX ICE validation completed.') { throw $record.iceValidation }
+      - name: Audit direct, transitive and build dependencies
+        shell: pwsh
+        run: .\scripts\Test-SourceSecurity.ps1
+      - name: Inventory and scan actual candidate bundle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .\scripts\Test-PackageSecurity.ps1 -Executable "artifacts\release\$env:RELEASE_VERSION\payload\Quickminder.exe" -OutputDirectory artifacts\security\candidate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-assets
+          name: unsigned-candidate
           if-no-files-found: error
           path: |
             artifacts/release/*/*.msi
             artifacts/release/*/*-portable.zip
             artifacts/release/*/SHA256SUMS.txt
             artifacts/release/*/release-record.json
-      - name: Retain diagnostics
+            artifacts/release/*/payload/Quickminder.exe
+            artifacts/security/candidate/sbom.cdx.json
+            artifacts/security/candidate/package-inventory.json
+      - name: Retain diagnostics even on failure
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: build-logs
-          path: artifacts/release/*/*.log
-          if-no-files-found: ignore
-          retention-days: 14
+          name: candidate-evidence
+          path: |
+            artifacts/release/*/*.log
+            artifacts/release/*/release-record.json
+            artifacts/security/**/*.log
+            artifacts/security/**/*.json
+            artifacts/security/**/*.jsonl
+          if-no-files-found: warn
+          retention-days: 30
+
+  sign:
+    name: Sign verified candidate
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    environment: release-signing
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-candidate
+          path: candidate
+      - name: Sign EXE, repackage, sign MSI and verify without executing application code
+        shell: pwsh
+        env:
+          RELEASE_PFX_BASE64: ${{ secrets.RELEASE_PFX_BASE64 }}
+          RELEASE_PFX_PASSWORD: ${{ secrets.RELEASE_PFX_PASSWORD }}
+          RELEASE_CERT_THUMBPRINT: ${{ vars.RELEASE_CERT_THUMBPRINT }}
+          RELEASE_TIMESTAMP_URL: ${{ vars.RELEASE_TIMESTAMP_URL }}
+        run: |
+          .\scripts\Sign-Release.ps1 -Version $env:RELEASE_VERSION -PreparedBuildDirectory "candidate\release\$env:RELEASE_VERSION" -OutputDirectory "artifacts\signed\$env:RELEASE_VERSION"
+      - name: Scan final signed payload and require complete verification
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $directory = "artifacts\signed\$env:RELEASE_VERSION"
+          .\scripts\Test-PackageSecurity.ps1 -Executable "$directory\payload\Quickminder.exe" -OutputDirectory artifacts\security\signed
+          $record = Get-Content "$directory\release-record.json" -Raw | ConvertFrom-Json
+          if ($record.iceValidation -ne 'WiX ICE validation completed.' -or !$record.signingCertificateThumbprint) { throw 'Signed build verification incomplete.' }
+          Copy-Item artifacts\security\signed\sbom.cdx.json "$directory\sbom.cdx.json"
+          Copy-Item artifacts\security\signed\package-inventory.json "$directory\package-inventory.json"
+          foreach ($file in @('sbom.cdx.json', 'package-inventory.json')) {
+            '{0}  {1}' -f (Get-FileHash "$directory\$file").Hash.ToLowerInvariant(), $file | Add-Content "$directory\SHA256SUMS.txt"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release
+          path: |
+            artifacts/signed/*/*.msi
+            artifacts/signed/*/*-portable.zip
+            artifacts/signed/*/release-record.json
+            artifacts/signed/*/sbom.cdx.json
+            artifacts/signed/*/package-inventory.json
+            artifacts/signed/*/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Retain signing diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signing-evidence
+          path: |
+            artifacts/signed/*/*.log
+            artifacts/security/signed/*.json
+            artifacts/security/signed/*.log
+          if-no-files-found: warn
 
   release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: build
+    name: Publish attested signed assets
+    needs: sign
     runs-on: windows-latest
+    timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-assets
+          name: signed-release
           path: release-assets
-      - name: Publish exact verified assets
+      - name: Verify exact signed assets and main custody
         shell: pwsh
         run: |
           $directory = Join-Path $PWD "release-assets\$env:RELEASE_VERSION"
-          $record = Get-Content (Join-Path $directory 'release-record.json') -Raw | ConvertFrom-Json
-          if ($record.sourceDirty -or $record.sourceCommit -ne $env:GITHUB_SHA -or $record.sourceBranch -ne 'main') {
-            throw 'Release record does not match clean main source.'
+          $record = Get-Content "$directory\release-record.json" -Raw | ConvertFrom-Json
+          $main = gh api "repos/$env:GH_REPO/git/ref/heads/main" --jq .object.sha
+          if ($LASTEXITCODE -ne 0 -or $main -ne $env:GITHUB_SHA -or $record.sourceDirty -or $record.sourceCommit -ne $env:GITHUB_SHA -or !$record.signingCertificateThumbprint) {
+            throw 'Release is not the verified signed payload at exact main HEAD.'
           }
-          foreach ($line in Get-Content (Join-Path $directory 'SHA256SUMS.txt')) {
+          $expected = @("Quickminder-$env:RELEASE_VERSION-win-x64.msi", "Quickminder-$env:RELEASE_VERSION-win-x64-portable.zip", 'release-record.json', 'sbom.cdx.json', 'package-inventory.json')
+          $actual = @(Get-ChildItem $directory -File -Recurse | ForEach-Object { $_.FullName.Substring($directory.Length + 1) })
+          if (Compare-Object @($expected + 'SHA256SUMS.txt' | Sort-Object) @($actual | Sort-Object)) { throw 'Unexpected release asset set.' }
+          $seen = @()
+          foreach ($line in Get-Content "$directory\SHA256SUMS.txt") {
             $hash, $name = $line -split '  ', 2
-            if ($name -notmatch '^[A-Za-z0-9._-]+$' -or
-                (Get-FileHash (Join-Path $directory $name) -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) {
-              throw "Artifact integrity check failed: $name"
-            }
+            if ($name -notin $expected -or $name -in $seen -or $hash -notmatch '^[a-f0-9]{64}$' -or
+                (Get-FileHash "$directory\$name").Hash.ToLowerInvariant() -ne $hash) { throw "Artifact integrity failed: $name" }
+            $seen += $name
           }
-          $notes = @"
-          Native Windows x64 tray notes, with an isolated fictional-data demo and current README screenshots.
-
-          Download the MSI for a per-user install (no administrator access or separate .NET install required).
-          Exit Quickminder before installing or upgrading, then launch it from Start.
-          The portable ZIP is an alternative. Uninstall leaves notes and preferences intact.
-
-          Packages are unsigned; Windows or organizational policies may block them.
-          SHA256SUMS.txt and release-record.json record artifact integrity, source and verification.
-          Source commit: $env:GITHUB_SHA
-          "@
-          $assets = @(
-            (Join-Path $directory "Quickminder-$env:RELEASE_VERSION-win-x64.msi"),
-            (Join-Path $directory "Quickminder-$env:RELEASE_VERSION-win-x64-portable.zip"),
-            (Join-Path $directory 'SHA256SUMS.txt'),
-            (Join-Path $directory 'release-record.json')
-          )
+          if ($seen.Count -ne $expected.Count) { throw 'Incomplete artifact checksum manifest.' }
+          foreach ($asset in $record.artifacts) {
+            if ($asset.name -notin $seen -or (Get-FileHash "$directory\$($asset.name)").Hash.ToLowerInvariant() -ne $asset.sha256) { throw 'Release record hash mismatch.' }
+          }
+          $existing = gh api "repos/$env:GH_REPO/releases?per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or "v$env:RELEASE_VERSION" -in $existing.tag_name) { throw 'Version already released or release lookup failed; never overwrite.' }
+          foreach ($previous in $existing | Where-Object { !$_.prerelease -and !$_.draft -and $_.tag_name -match '^v\d+\.\d+\.\d+$' }) {
+            if ([version]$env:RELEASE_VERSION -le [version]$previous.tag_name.Substring(1)) { throw 'Release version must increase.' }
+          }
+          $tags = gh api "repos/$env:GH_REPO/git/matching-refs/tags/v$env:RELEASE_VERSION" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or "refs/tags/v$env:RELEASE_VERSION" -in $tags.ref) { throw 'Tag exists or tag lookup failed; require a fresh version.' }
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: |
+            release-assets/*/*.msi
+            release-assets/*/*-portable.zip
+            release-assets/*/*.json
+            release-assets/*/SHA256SUMS.txt
+      - name: Publish new immutable release without clobbering
+        shell: pwsh
+        run: |
+          $directory = Join-Path $PWD "release-assets\$env:RELEASE_VERSION"
+          $assets = @("Quickminder-$env:RELEASE_VERSION-win-x64.msi", "Quickminder-$env:RELEASE_VERSION-win-x64-portable.zip", 'release-record.json', 'sbom.cdx.json', 'package-inventory.json', 'SHA256SUMS.txt') |
+            ForEach-Object { Join-Path $directory $_ }
+          $notes = "Signed Windows x64 MSI and portable ZIP. Exit Quickminder before upgrading. Uninstall preserves notes/preferences. Includes self-contained .NET; see SBOM, runtime inventory, SHA256SUMS and release record. Source: $env:GITHUB_SHA. Known-advisory scans are not exhaustive."
           gh release create "v$env:RELEASE_VERSION" @assets --target $env:GITHUB_SHA --title "Quickminder $env:RELEASE_VERSION" --notes $notes --latest
-          if ($LASTEXITCODE -ne 0) { throw 'GitHub release publication failed.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed; inspect before retrying.' }

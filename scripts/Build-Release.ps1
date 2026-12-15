@@ -2,7 +2,11 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version = '0.1.0',
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [string]$PreparedBuildDirectory,
+    [string]$SigningCertificateThumbprint,
+    [string]$TimestampServer,
+    [string]$SignToolPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +26,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot determine source cleanliness.' }
     $sdk = & dotnet --version
     if ($LASTEXITCODE -ne 0) { throw '.NET SDK is unavailable.' }
+    $installerProject = [xml](Get-Content 'installer\Quickminder.Installer.wixproj' -Raw)
+    if ($installerProject.Project.Sdk -notmatch '^WixToolset\.Sdk/(\d+\.\d+\.\d+)$') { throw 'Expected an explicitly version-pinned WiX SDK.' }
+    $wixVersion = $Matches[1]
 
     $output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $root "artifacts\release\$Version" }
     $payload = Join-Path $output 'payload'
@@ -31,16 +38,53 @@ try {
     }
     New-Item $payload -ItemType Directory | Out-Null
 
-    & dotnet run --project tests\Quickminder.Tests -c Release *> (Join-Path $output 'tests.log')
-    if ($LASTEXITCODE -ne 0) { throw "Regression checks failed. See $output\tests.log" }
-    & dotnet publish src\Quickminder -c Release -r win-x64 --self-contained true `
-        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-        -p:DebugType=None "-p:Version=$Version" -o $payload *> (Join-Path $output 'publish.log')
-    if ($LASTEXITCODE -ne 0) { throw "Publish failed. See $output\publish.log" }
+    if ($PreparedBuildDirectory) {
+        if (!$SigningCertificateThumbprint) { throw 'Prepared builds are only accepted for signed repackaging.' }
+        $prepared = Get-Content (Join-Path $PreparedBuildDirectory 'release-record.json') -Raw | ConvertFrom-Json
+        $preparedExe = Join-Path $PreparedBuildDirectory 'payload\Quickminder.exe'
+        if ($changes -or $prepared.sourceDirty -or $prepared.sourceCommit -ne $commit.Trim() -or
+            $prepared.version -ne $Version -or !$prepared.payloadSha256 -or
+            (Get-FileHash $preparedExe).Hash.ToLowerInvariant() -ne $prepared.payloadSha256) {
+            throw 'Prepared payload is not the verified candidate from this exact clean source/version.'
+        }
+        $runtimePatch = $prepared.runtimeFrameworkVersion
+        Copy-Item $preparedExe (Join-Path $payload 'Quickminder.exe')
+        Copy-Item (Join-Path $PreparedBuildDirectory 'release-record.json') (Join-Path $output 'candidate-record.json')
+    } else {
+        if ($SigningCertificateThumbprint) { throw 'Signing requires a separate verified candidate; never run application tests with signing credentials.' }
+        $runtimeMetadata = Invoke-RestMethod 'https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json'
+        $runtimeMetadata | ConvertTo-Json -Depth 50 | Set-Content (Join-Path $output 'runtime-selection.json')
+        $runtimePatch = $runtimeMetadata.'latest-runtime'
+        if ($runtimePatch -notmatch '^10\.0\.\d+$' -or
+            $runtimeMetadata.'support-phase' -notin @('active', 'maintenance') -or
+            [DateTime]$runtimeMetadata.'eol-date' -le [DateTime]::UtcNow) {
+            throw 'Cannot select a supported .NET 10 servicing patch.'
+        }
+        & dotnet run --project tests\Quickminder.Tests -c Release *> (Join-Path $output 'tests.log')
+        if ($LASTEXITCODE -ne 0) { throw "Regression checks failed. See $output\tests.log" }
+        & dotnet publish src\Quickminder -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:DebugType=None "-p:Version=$Version" "-p:RuntimeFrameworkVersion=$runtimePatch" -o $payload *> (Join-Path $output 'publish.log')
+        if ($LASTEXITCODE -ne 0) { throw "Publish failed. See $output\publish.log" }
+    }
     $files = @(Get-ChildItem $payload -File -Recurse)
     if ($files.Count -ne 1 -or $files[0].Name -ne 'Quickminder.exe') {
         throw 'Expected exactly one self-contained Quickminder.exe; refusing to omit publish files.'
     }
+    function Sign-AndVerify([string]$Path) {
+        if (!$SignToolPath -or !(Test-Path $SignToolPath) -or $TimestampServer -notmatch '^https://') {
+            throw 'Signing requires signtool and an HTTPS RFC3161 timestamp service.'
+        }
+        & $SignToolPath sign /sha1 $SigningCertificateThumbprint /s My /fd SHA256 /tr $TimestampServer /td SHA256 $Path *>> (Join-Path $output 'signing.log')
+        if ($LASTEXITCODE -ne 0) { throw "Signing failed: $Path" }
+        & $SignToolPath verify /pa /all /v /tw $Path *>> (Join-Path $output 'signing.log')
+        if ($LASTEXITCODE -ne 0) { throw "Signature verification failed: $Path" }
+        $signature = Get-AuthenticodeSignature $Path
+        if ($signature.Status -ne 'Valid' -or
+            $signature.SignerCertificate.Thumbprint -ne $SigningCertificateThumbprint -or
+            !$signature.TimeStamperCertificate) { throw "Trusted timestamped publisher verification failed: $Path" }
+    }
+    if ($SigningCertificateThumbprint) { Sign-AndVerify (Join-Path $payload 'Quickminder.exe') }
 
     $name = "Quickminder-$Version-win-x64"
     & dotnet build installer\Quickminder.Installer.wixproj -c Release `
@@ -51,6 +95,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Installer build failed. See $output\installer.log" }
     $msi = Join-Path $output "$name.msi"
     if (!(Test-Path $msi)) { throw "Installer missing: $msi" }
+    if ($SigningCertificateThumbprint) { Sign-AndVerify $msi }
     $installerLog = Get-Content (Join-Path $output 'installer.log') -Raw
     $iceValidation = if ($installerLog -match 'WIX1105') {
         'Unavailable: Windows system policy blocked WiX ICE validation (WIX1105). No suppression or elevation used.'
@@ -125,6 +170,10 @@ try {
 
     $zip = Join-Path $output "$name-portable.zip"
     Compress-Archive -LiteralPath (Join-Path $payload 'Quickminder.exe') -DestinationPath $zip
+    $zipExtraction = Join-Path $output 'zip-extracted'
+    Expand-Archive $zip $zipExtraction
+    if ((Get-FileHash (Join-Path $zipExtraction 'Quickminder.exe')).Hash -ne
+        (Get-FileHash (Join-Path $payload 'Quickminder.exe')).Hash) { throw 'Portable ZIP did not round-trip.' }
     $artifacts = @($msi, $zip) | ForEach-Object {
         [ordered]@{
             name = Split-Path $_ -Leaf
@@ -140,13 +189,17 @@ try {
         sourceDirty = [bool]$changes
         builtUtc = [DateTime]::UtcNow.ToString('o')
         dotnetSdk = $sdk.Trim()
+        runtimeFrameworkVersion = $runtimePatch
+        payloadSha256 = (Get-FileHash (Join-Path $payload 'Quickminder.exe')).Hash.ToLowerInvariant()
         runtime = 'win-x64'
         configuration = 'Release; self-contained; single-file; native libraries self-extract'
-        installer = 'WiX 5.0.2; per-user MSI; no auto-start; preserves notes and preferences on uninstall'
+        installer = "WiX $wixVersion; per-user MSI; no auto-start; preserves notes and preferences on uninstall"
         verification = 'Regression executable passed; single-file payload verified; MSI version, per-user scope, install path, Start shortcut and absence of custom actions checked; administrative extraction matches published EXE SHA-256'
         iceValidation = $iceValidation
         iceWarnings = $iceWarnings
-        signing = 'Unsigned; no signing certificate configured'
+        signing = if ($SigningCertificateThumbprint) { "Authenticode SHA256; RFC3161 timestamp; trusted publisher $SigningCertificateThumbprint; EXE signed before packaging; MSI signed after packaging" } else { 'Unsigned candidate; not authorized for publication' }
+        signingCertificateThumbprint = $SigningCertificateThumbprint
+        timestampServer = $TimestampServer
         artifacts = $artifacts
     } | ConvertTo-Json -Depth 5 | Set-Content $record -Encoding utf8
     @($msi, $zip, $record) | ForEach-Object {
