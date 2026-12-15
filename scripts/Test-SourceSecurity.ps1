@@ -43,22 +43,19 @@ $health = @()
 $advisoryData = @()
 $advisoryPackageCount = 0
 foreach ($page in $pages) {
-    $advisories = (Invoke-WebRequest $page.'@id').Content | ConvertFrom-Json -AsHashtable
+    $response = Invoke-WebRequest $page.'@id'
+    $advisories = $response.Content | ConvertFrom-Json -AsHashtable
     if ($advisories -isnot [Collections.IDictionary]) { throw "Invalid advisory page: $($page.'@id')" }
     # An empty incremental page is valid; the complete base must still contain data.
     $advisoryPackageCount += $advisories.Count
-    $health += @{ url = $page.'@id'; updated = $page.'@updated'; packages = $advisories.Count }
+    $health += @{
+        url = $page.'@id'; updated = $page.'@updated'; packages = $advisories.Count
+        retrievedUtc = [DateTime]::UtcNow.ToString('o')
+        httpDate = $response.Headers.Date; etag = $response.Headers.ETag; lastModified = $response.Headers.'Last-Modified'
+    }
     $advisoryData += $advisories
 }
 if ($advisoryPackageCount -eq 0) { throw 'NuGet advisory dataset is empty.' }
-$latestAdvisoryUpdate = $health | ForEach-Object {
-    $updated = [DateTimeOffset]::MinValue
-    if (![DateTimeOffset]::TryParse($_.updated, [ref]$updated) -or $updated -gt [DateTimeOffset]::UtcNow.AddDays(1)) {
-        throw 'NuGet advisory update timestamp is invalid.'
-    }
-    $updated
-} | Sort-Object -Descending | Select-Object -First 1
-if ($latestAdvisoryUpdate -lt [DateTimeOffset]::UtcNow.AddDays(-14)) { throw 'NuGet advisory metadata is stale (more than 14 days).' }
 @{ checkedUtc = [DateTime]::UtcNow.ToString('o'); serviceIndex = $NuGetServiceIndex; advisoryPages = $health; wixSdk = $wixVersion } |
     ConvertTo-Json -Depth 10 | Set-Content "$output\feed-health.json"
 

@@ -17,8 +17,9 @@ framework dependencies are not mistaken for shipped tool DLLs. WiX's feed versio
 index and each scanner's upstream release metadata expose available tool updates
 in job summaries and retained JSON; they do not authorize a major/license change.
 Restore errors and NU1900/NU1905 fail closed. Empty incremental NuGet pages are
-valid only with a nonempty complete dataset; the newest advisory update must be
-within 14 days, otherwise monitoring explicitly reports stale metadata.
+valid only with a nonempty complete dataset. Advisory update timestamps and the
+current fetch observation are retained; an unchanged source is not assumed stale
+solely because its latest advisory record is old.
 Weekly Dependabot PRs cover NuGet and commit-pinned Actions; review SDK/tool pins
 and their upstream release notes too. No auto-merge is configured.
 
@@ -71,8 +72,8 @@ gh run watch <run-id> --exit-status
 ```
 
 Use fresh output directories for retries. Security-script regression tests reject
-path traversal, out-of-bounds offsets, unknown/compressed bundle formats, empty or
-stale advisory datasets, unchecksummed extra publication assets and absent signing
+path traversal, out-of-bounds offsets, unknown/compressed bundle formats, empty
+advisory datasets, unchecksummed extra publication assets and absent signing
 credentials. They do not create certificates or publish releases.
 
 ## Protected signed publication
@@ -125,8 +126,10 @@ a different scope, not an exhaustive native-library vulnerability guarantee.
 
 App/test projects currently have no third-party PackageReferences. The exact WiX
 SDK and transitive restore are audited, but no locked restore contract exists yet;
-new PackageReferences should introduce reviewed lock files. SDK patch versions
-float within supported .NET 10 to receive servicing and are recorded per build.
+new PackageReferences should introduce reviewed lock files. Setup ensures .NET 10
+is available; without a global.json the runner can select a compatible newer
+installed SDK (the hosted proof used 11.0.101). The selected SDK is recorded per
+build, while the actual bundled runtime is independently verified as .NET 10.
 Dependabot does not update downloaded scanner binaries: review their pins monthly.
 NuGet sources remain runner/user configured; an unavailable feed must be repaired,
 not bypassed with an unapproved registry. No external signing service purchase,

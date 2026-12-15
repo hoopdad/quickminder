@@ -67,7 +67,7 @@ try {
         if ($Uri.Contains('wixtoolset')) {
             return @{ versions = @('5.0.2', '6.0.0') }
         }
-        $updated = if ($feedFixture.stale) { [DateTimeOffset]::UtcNow.AddDays(-15).ToString('o') } else { [DateTimeOffset]::UtcNow.ToString('o') }
+        $updated = [DateTimeOffset]::UtcNow.ToString('o')
         return @(@{ '@id' = 'https://fixture.invalid/base'; '@updated' = $updated }, @{ '@id' = 'https://fixture.invalid/delta'; '@updated' = $updated })
     }
     $feedFixture = @{ empty = $false }
@@ -85,15 +85,6 @@ try {
         $rejected = $true
     }
     if (!$rejected) { throw 'All-empty advisory data was accepted.' }
-    $feedFixture.empty = $false
-    $feedFixture.stale = $true
-    $rejected = $false
-    try { & "$PSScriptRoot\Test-SourceSecurity.ps1" -OutputDirectory "$directory\stale-feed" -NuGetServiceIndex 'https://fixture.invalid/index.json' }
-    catch {
-        if ($_.Exception.Message -ne 'NuGet advisory metadata is stale (more than 14 days).') { throw }
-        $rejected = $true
-    }
-    if (!$rejected) { throw 'Stale advisory metadata was accepted.' }
     # Execute the publisher's exact-file-set gate against synthetic artifact trees.
     $workflow = Get-Content "$PSScriptRoot\..\.github\workflows\release.yml" -Raw
     $gate = [regex]::Match($workflow, '(?m)^          \$actual = .+\r?\n          if \(Compare-Object .+$').Value

@@ -196,8 +196,11 @@ jobs:
           }
           $existing = gh api "repos/$env:GH_REPO/releases?per_page=100" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or "v$env:RELEASE_VERSION" -in $existing.tag_name) { throw 'Version already released or release lookup failed; never overwrite.' }
+          foreach ($previous in $existing | Where-Object { !$_.prerelease -and !$_.draft -and $_.tag_name -match '^v\d+\.\d+\.\d+$' }) {
+            if ([version]$env:RELEASE_VERSION -le [version]$previous.tag_name.Substring(1)) { throw 'Release version must increase.' }
+          }
           $tags = gh api "repos/$env:GH_REPO/git/matching-refs/tags/v$env:RELEASE_VERSION" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or @($tags).Count -ne 0) { throw 'Tag exists or tag lookup failed; require a fresh version.' }
+          if ($LASTEXITCODE -ne 0 -or "refs/tags/v$env:RELEASE_VERSION" -in $tags.ref) { throw 'Tag exists or tag lookup failed; require a fresh version.' }
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: |

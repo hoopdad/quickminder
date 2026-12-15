@@ -86,6 +86,9 @@ jobs:
 
   report:
     name: Update security maintenance issue
+    concurrency:
+      group: security-maintenance-issue
+      cancel-in-progress: false
     if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [source, codeql, released]
     runs-on: ubuntu-latest
