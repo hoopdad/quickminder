@@ -8,15 +8,20 @@
 - `docs\screenshots`: live demo stack/editor PNGs embedded in the README.
 
 ## Layers and entry points
-- `App.xaml.cs` owns the tray icon, single-instance activation and application lifetime.
+- `App.xaml.cs` owns the tray icon, single-instance activation, preferences, startup reconciliation and application lifetime.
+- `LaunchOptions.cs` parses `--background`, `--demo`, and `--screenshots` CLI flags and defines `AppPreferences`.
+- `WindowsStartup.cs` manages per-user sign-in autostart under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`--background`).
+- `TrayVisibilityPromoter.cs` promotes Quickminder's Windows 11 `HKCU\Control Panel\NotifyIconSettings` entry (`IsPromoted = 1`, expanding `{KNOWNFOLDERID}` prefixes) using event-driven `RegNotifyChangeKeyValue` notifications (no polling; safe no-op on Windows 10).
 - `MainWindow.xaml` / `.xaml.cs` owns the bottom-aligned note stack/editor, per-line copy/copy-and-hide/URL actions, saves and filesystem events.
 - `NoteStore.cs` reads UTF-8 text files and performs version-checked atomic replacements; the filesystem is the source of truth.
 - Preferences live outside the repository in LocalAppData; notes default to an existing OneDrive root's `Quickminder` directory.
-- `--demo` uses separate single-instance handles and LocalAppData notes, never normal preferences. `SampleNotes.cs` seeds only an empty demo store.
+- `--demo` uses separate single-instance handles and LocalAppData notes, never normal preferences, autostart, or tray promotion. `SampleNotes.cs` seeds only an empty demo store.
 - Optional `--demo --screenshots <absolute folder>` enables F12 export of the current WPF view; screenshot export is disabled in normal mode.
 
 ## Navigation and verification
-- Tray behavior / folder switching: `App.xaml.cs`.
+- Tray behavior / folder switching / preferences: `App.xaml.cs`, `LaunchOptions.cs`.
+- Sign-in autostart (`HKCU\...\Run` + MSI `RegistryValue`): `WindowsStartup.cs`, `installer\Package.wxs`.
+- Windows 11 always-visible tray promotion: `TrayVisibilityPromoter.cs`.
 - Notes UI / copy / save / external changes: `MainWindow.xaml.cs`.
 - Shared WPF theme resources: `Styles.xaml` (also loaded by isolated UI tests).
 - Storage / conflicts / discovery: `Quickminder.Core\NoteStore.cs`.
@@ -39,8 +44,8 @@
 - `SECURITY.md`, `docs\release-security.md`: support/reporting policy, trust boundaries, signing prerequisites and hosted operations.
 
 ## Freshness
-Refreshed from baseline `6a2c7be` and the release-security change. Considered added
-security/Dependabot workflows, seven security/signing/preparation scripts,
-SECURITY.md and docs\release-security.md; updated release workflow/build and README,
-including the explicit optional-signing follow-up from reviewed main `ee73b2e`.
-No app UI changes.
+Refreshed from `634cdcb` (v0.1.1) for the `0.2.0` autostart and always-visible tray
+feature. Considered added `src\Quickminder\LaunchOptions.cs`, `WindowsStartup.cs`,
+and `TrayVisibilityPromoter.cs`; updated `App.xaml.cs`, `installer\Package.wxs`,
+`scripts\Build-Release.ps1`, `.github\workflows\release.yml`, `tests\Quickminder.Tests\Program.cs`,
+and `README.md`. No WPF popup UI changes (README screenshots remain current).

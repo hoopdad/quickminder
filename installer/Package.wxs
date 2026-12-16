@@ -13,6 +13,8 @@
           <Component Id="Application" Guid="6525388E-17D5-4817-84C9-EF56865E2C89">
             <File Id="QuickminderExe" Source="$(var.PayloadDirectory)\Quickminder.exe" />
             <RegistryValue Root="HKCU" Key="Software\Quickminder\Installer" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+            <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Quickminder" Type="string"
+                           Value='"[#QuickminderExe]" --background' />
             <Shortcut Id="StartMenuShortcut" Directory="QuickminderMenu" Name="Quickminder"
                       Target="[#QuickminderExe]" WorkingDirectory="INSTALLFOLDER" />
             <RemoveFolder Id="RemoveMenu" Directory="QuickminderMenu" On="uninstall" />
