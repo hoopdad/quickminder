@@ -147,6 +147,9 @@ try {
             (Read-MsiValue 'SELECT `Directory_` FROM `Shortcut` WHERE `Shortcut` = ''StartMenuShortcut''') -ne 'QuickminderMenu') {
             throw 'MSI Start menu shortcut does not target the installed app.'
         }
+        if ((Read-MsiValue 'SELECT `Value` FROM `Registry` WHERE `Root` = 1 AND `Key` = ''Software\Microsoft\Windows\CurrentVersion\Run'' AND `Name` = ''Quickminder''') -ne '"[#QuickminderExe]" --background') {
+            throw 'MSI per-user sign-in autostart registry entry is missing or incorrect.'
+        }
         if (Read-MsiValue 'SELECT `Name` FROM `_Tables` WHERE `Name` = ''CustomAction''') {
             if (Read-MsiValue 'SELECT `Action` FROM `CustomAction`') {
                 throw 'Unexpected installer custom action.'
@@ -193,8 +196,8 @@ try {
         payloadSha256 = (Get-FileHash (Join-Path $payload 'Quickminder.exe')).Hash.ToLowerInvariant()
         runtime = 'win-x64'
         configuration = 'Release; self-contained; single-file; native libraries self-extract'
-        installer = "WiX $wixVersion; per-user MSI; no auto-start; preserves notes and preferences on uninstall"
-        verification = 'Regression executable passed; single-file payload verified; MSI version, per-user scope, install path, Start shortcut and absence of custom actions checked; administrative extraction matches published EXE SHA-256'
+        installer = "WiX $wixVersion; per-user MSI; per-user sign-in autostart (--background, removed on uninstall); preserves notes and preferences on uninstall"
+        verification = 'Regression executable passed; single-file payload verified; MSI version, per-user scope, install path, Start shortcut, per-user autostart registry entry and absence of custom actions checked; administrative extraction matches published EXE SHA-256'
         iceValidation = $iceValidation
         iceWarnings = $iceWarnings
         signing = if ($SigningCertificateThumbprint) { "Authenticode SHA256; RFC3161 timestamp; trusted publisher $SigningCertificateThumbprint; EXE signed before packaging; MSI signed after packaging" } else { 'Unsigned candidate; not authorized for publication' }

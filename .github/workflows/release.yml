@@ -9,7 +9,7 @@ on:
       version:
         description: Three-part candidate/release version (without v)
         required: true
-        default: 0.1.1
+        default: 0.2.0
         type: string
       publish:
         description: Publish NEW release from reviewed main (requires protected release environment)
@@ -32,7 +32,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      RELEASE_VERSION: ${{ inputs.version || '0.1.1' }}
+      RELEASE_VERSION: ${{ inputs.version || '0.2.0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

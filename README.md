@@ -7,11 +7,14 @@ A small native Windows tray app for keeping frequently used text one click away.
 Get the Windows x64 installer from [GitHub Releases](https://github.com/hoopdad/quickminder/releases/latest).
 Download `Quickminder-<version>-win-x64.msi`, exit any running Quickminder instance,
 and open the MSI. It installs for your Windows user without administrator access,
-adds a Start menu shortcut, and includes the .NET runtime. Launch **Quickminder**
-from Start after installation. No automatic sign-in startup entry is added.
+adds a Start menu shortcut, registers Quickminder to start silently in the system
+tray when you sign in to Windows, and includes the .NET runtime. Launch **Quickminder**
+from Start after installation, or let it start automatically at your next sign-in.
+You can turn off sign-in startup at any time from the tray menu (**Start at Windows sign-in**).
 
-Uninstall through **Settings > Apps > Installed apps**. Your notes and preferences
-are left intact. A portable ZIP is also provided: extract it and run `Quickminder.exe`.
+Uninstall through **Settings > Apps > Installed apps**. Uninstall removes the
+sign-in startup entry while leaving your notes and preferences intact. A portable
+ZIP is also provided: extract it and run `Quickminder.exe`.
 Packages are currently unsigned; Windows or your organization's policies may block
 them. No signing certificate is configured.
 
@@ -55,15 +58,24 @@ dotnet build Quickminder.slnx
 dotnet run --project src\Quickminder
 ```
 
-The popup opens at launch. Close it or press Escape to hide it, not quit.
-Click the tray icon to show/hide it; right-click for folder settings or **Exit**.
+The popup opens on manual launch; passing `--background` (used by sign-in autostart)
+starts Quickminder silently in the system tray. Close the popup or press Escape to
+hide it, not quit. Click the tray icon to show/hide it; right-click for startup,
+tray visibility, sound, folder settings, or **Exit**.
 The popup stays above other windows while open. `Ctrl+N` creates a note.
 Launch again to bring the existing instance forward.
 
-**Keep the tray icon visible:** Windows owns notification-area pinning. Drag the
-Quickminder icon out of the tray overflow onto the taskbar, or use the tray menu's
-**Tray visibility settings** and enable Quickminder under other system tray icons.
-The app cannot override this Windows preference.
+**Autostart and always-visible tray icon:**
+- **Start at Windows sign-in** is enabled by default (registered under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` with `--background` and
+  removed automatically on MSI uninstall). Uncheck it in the tray menu to disable it.
+- **Always show in tray** is enabled by default. On Windows 11, Quickminder keeps
+  its own taskbar entry promoted out of the overflow chevron using your per-user
+  taskbar notification settings (`HKCU\Control Panel\NotifyIconSettings`) and an
+  OS registry-change watcher rather than polling. Uncheck **Always show in tray**
+  to let Windows Settings or manual dragging control placement. On Windows 10, or
+  if Windows changes this per-user taskbar registry state, use **Tray visibility
+  settings** in the tray menu to pin Quickminder manually.
 
 ## Your notes
 
@@ -108,9 +120,10 @@ For a distributable framework-dependent build (requires .NET 10 Windows Desktop 
 dotnet publish src\Quickminder -c Release -o artifacts\Quickminder
 ```
 
-Run `artifacts\Quickminder\Quickminder.exe`. No installation or login-startup entry
-is made automatically. To launch at sign-in, create a shortcut to your published
-executable in the folder opened by `shell:startup`.
+Run `artifacts\Quickminder\Quickminder.exe`. By default, Quickminder enables
+**Start at Windows sign-in** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
+and **Always show in tray** on normal launches; both can be toggled off from the
+tray menu (demo mode never modifies them).
 
 ## Sample data and screenshot maintenance
 

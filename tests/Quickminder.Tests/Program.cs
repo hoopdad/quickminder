@@ -1,8 +1,11 @@
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using Microsoft.Win32;
+using Quickminder;
 using Quickminder.Core;
 
 var directory = Path.Combine(Path.GetTempPath(), "Quickminder.Tests-" + Guid.NewGuid().ToString("N"));
@@ -78,6 +81,136 @@ try
     finally
     {
         for (var i = 0; i < variables.Length; i++) Environment.SetEnvironmentVariable(variables[i], previous[i]);
+    }
+
+    Assert(LaunchOptions.TryParse(Array.Empty<string>(), out var normalLaunch) &&
+        normalLaunch is { IsDemo: false, StartInBackground: false, ScreenshotDirectory: null },
+        "Default launch opens normal mode");
+    Assert(LaunchOptions.TryParse(new[] { "--background" }, out var backgroundLaunch) &&
+        backgroundLaunch is { IsDemo: false, StartInBackground: true, ScreenshotDirectory: null },
+        "Background flag launches silently in the tray");
+    Assert(LaunchOptions.TryParse(new[] { "--demo" }, out var demoLaunch) &&
+        demoLaunch is { IsDemo: true, StartInBackground: false, ScreenshotDirectory: null },
+        "Demo flag launches isolated sample mode");
+    Assert(LaunchOptions.TryParse(new[] { "--demo", "--screenshots", directory }, out var screenshotLaunch) &&
+        screenshotLaunch is { IsDemo: true, StartInBackground: false } && screenshotLaunch.ScreenshotDirectory == directory,
+        "Demo mode accepts an absolute screenshot output directory");
+    foreach (var badArgs in new[]
+    {
+        new[] { "--demo", "--background" },
+        new[] { "--background", "--demo" },
+        new[] { "--background", "extra" },
+        new[] { "--demo", "--screenshots", @"relative\screenshots" },
+        new[] { "--unknown" }
+    })
+    {
+        Assert(!LaunchOptions.TryParse(badArgs, out _), "Invalid CLI arguments are rejected");
+    }
+
+    var legacyPreferences = JsonSerializer.Deserialize<AppPreferences>("""{"NotesDirectory":"C:\\Notes","PlayCopySound":false}""");
+    Assert(legacyPreferences is { PlayCopySound: false, StartWithWindows: true, AlwaysShowTrayIcon: true },
+        "Legacy preferences default autostart and always-show tray to enabled while preserving existing choices");
+    var optOutPreferences = JsonSerializer.Deserialize<AppPreferences>("""{"NotesDirectory":"C:\\Notes","PlayCopySound":true,"StartWithWindows":false,"AlwaysShowTrayIcon":false}""");
+    Assert(optOutPreferences is { StartWithWindows: false, AlwaysShowTrayIcon: false },
+        "Explicit autostart and tray opt-outs round-trip from preferences");
+
+    var testRegistryRoot = $@"Software\Quickminder.Tests\{Guid.NewGuid():N}";
+    var testRunKey = $@"{testRegistryRoot}\Run";
+    var testNotifyKey = $@"{testRegistryRoot}\NotifyIconSettings";
+    try
+    {
+        var installedExe = Path.Combine(directory, "Program Files", "Quickminder.exe");
+        var movedExe = Path.Combine(directory, "Moved", "Quickminder.exe");
+        Assert(!WindowsStartup.IsEnabled(testRunKey), "Autostart starts absent in a fresh Run key");
+        WindowsStartup.SetEnabled(true, installedExe, testRunKey);
+        Assert(WindowsStartup.IsEnabled(testRunKey), "Enabling autostart writes the Run entry");
+        using (var runKey = Registry.CurrentUser.OpenSubKey(testRunKey, writable: false))
+            Assert((string?)runKey?.GetValue(WindowsStartup.ValueName) == $"\"{Path.GetFullPath(installedExe)}\" --background",
+                "Autostart command quotes paths with spaces and passes --background");
+        WindowsStartup.Reconcile(true, movedExe, testRunKey, path => string.Equals(path, installedExe, StringComparison.OrdinalIgnoreCase));
+        using (var runKey = Registry.CurrentUser.OpenSubKey(testRunKey, writable: false))
+            Assert((string?)runKey?.GetValue(WindowsStartup.ValueName) == $"\"{Path.GetFullPath(installedExe)}\" --background",
+                "Reconcile preserves an existing valid executable registration");
+        WindowsStartup.Reconcile(true, movedExe, testRunKey, _ => false);
+        using (var runKey = Registry.CurrentUser.OpenSubKey(testRunKey, writable: false))
+            Assert((string?)runKey?.GetValue(WindowsStartup.ValueName) == $"\"{Path.GetFullPath(movedExe)}\" --background",
+                "Reconcile repairs a stale Run entry pointing to a missing executable");
+        using (var runKey = Registry.CurrentUser.OpenSubKey(testRunKey, writable: true)!)
+            runKey.SetValue(WindowsStartup.ValueName, $"\"{Path.GetFullPath(movedExe)}\"", RegistryValueKind.String);
+        WindowsStartup.Reconcile(true, movedExe, testRunKey, _ => true);
+        using (var runKey = Registry.CurrentUser.OpenSubKey(testRunKey, writable: false))
+            Assert((string?)runKey?.GetValue(WindowsStartup.ValueName) == $"\"{Path.GetFullPath(movedExe)}\" --background",
+                "Reconcile upgrades a same-path Run entry missing --background");
+        WindowsStartup.Reconcile(false, movedExe, testRunKey);
+        Assert(!WindowsStartup.IsEnabled(testRunKey), "Reconcile removes the Run entry when autostart is disabled");
+
+        var knownFolderId = Guid.Parse("{6D809377-6AF0-444B-8957-A3773F02200E}");
+        var knownFolderBase = Path.Combine(directory, "KnownFolder");
+        var knownFolderExe = Path.Combine(knownFolderBase, "Quickminder", "Quickminder.exe");
+        string? ResolveTestFolder(Guid id) => id == knownFolderId ? knownFolderBase : null;
+        Assert(TrayVisibilityPromoter.MatchesExecutablePath($"{{{knownFolderId:D}}}\\Quickminder\\Quickminder.exe", knownFolderExe, ResolveTestFolder),
+            "NotifyIconSettings matching expands Windows KnownFolder GUID prefixes");
+        Assert(!TrayVisibilityPromoter.MatchesExecutablePath($"{{{knownFolderId:D}}}Quickminder\\Quickminder.exe", knownFolderExe, ResolveTestFolder),
+            "Malformed KnownFolder prefixes without a path separator do not match");
+        Assert(TrayVisibilityPromoter.PromoteMatchingSubkeys(installedExe, testNotifyKey) == 0 &&
+            Registry.CurrentUser.OpenSubKey(testNotifyKey, writable: false) is null,
+            "Missing NotifyIconSettings key no-ops cleanly without creating registry keys");
+
+        using (var notifyRoot = Registry.CurrentUser.CreateSubKey(testNotifyKey, writable: true)!)
+        {
+            using (var mineZero = notifyRoot.CreateSubKey("1001", writable: true)!)
+            {
+                mineZero.SetValue("ExecutablePath", installedExe, RegistryValueKind.String);
+                mineZero.SetValue("IsPromoted", 0, RegistryValueKind.DWord);
+            }
+            using (var mineMissing = notifyRoot.CreateSubKey("1002", writable: true)!)
+            {
+                mineMissing.SetValue("ExecutablePath", installedExe.ToUpperInvariant(), RegistryValueKind.String);
+            }
+            using (var otherApp = notifyRoot.CreateSubKey("2001", writable: true)!)
+            {
+                otherApp.SetValue("ExecutablePath", movedExe, RegistryValueKind.String);
+                otherApp.SetValue("IsPromoted", 0, RegistryValueKind.DWord);
+            }
+        }
+        Assert(TrayVisibilityPromoter.PromoteMatchingSubkeys(installedExe, testNotifyKey) == 2,
+            "Promotion updates all matching subkeys whether IsPromoted was 0 or omitted");
+        Assert(TrayVisibilityPromoter.PromoteMatchingSubkeys(installedExe, testNotifyKey) == 0,
+            "Repeated promotion is a no-op once matching subkeys are already promoted");
+        using (var notifyRoot = Registry.CurrentUser.OpenSubKey(testNotifyKey, writable: false)!)
+        using (var check1001 = notifyRoot.OpenSubKey("1001", writable: false))
+        using (var check1002 = notifyRoot.OpenSubKey("1002", writable: false))
+        using (var check2001 = notifyRoot.OpenSubKey("2001", writable: false))
+        {
+            Assert((int?)check1001?.GetValue("IsPromoted") == 1 &&
+                (int?)check1002?.GetValue("IsPromoted") == 1 &&
+                (int?)check2001?.GetValue("IsPromoted") == 0,
+                "Promotion touches only Quickminder subkeys and leaves other apps untouched");
+        }
+
+        using var promotedSignal = new ManualResetEventSlim(false);
+        using (var watcher = new TrayVisibilityPromoter(installedExe, () => promotedSignal.Set(), testNotifyKey, debounceMilliseconds: 20))
+        {
+            using (var demoted = Registry.CurrentUser.OpenSubKey($@"{testNotifyKey}\1001", writable: true)!)
+                demoted.SetValue("IsPromoted", 0, RegistryValueKind.DWord);
+            Assert(promotedSignal.Wait(TimeSpan.FromSeconds(5)), "Registry watcher reacts to Explorer demoting the tray icon");
+            using (var verified = Registry.CurrentUser.OpenSubKey($@"{testNotifyKey}\1001", writable: false)!)
+                Assert((int?)verified.GetValue("IsPromoted") == 1, "Registry watcher restores IsPromoted to 1");
+
+            promotedSignal.Reset();
+            using (var lateEntry = Registry.CurrentUser.CreateSubKey($@"{testNotifyKey}\1003", writable: true)!)
+            {
+                lateEntry.SetValue("IsPromoted", 0, RegistryValueKind.DWord);
+                lateEntry.SetValue("ExecutablePath", installedExe, RegistryValueKind.String);
+            }
+            Assert(promotedSignal.Wait(TimeSpan.FromSeconds(5)), "Registry watcher promotes subkeys created after startup");
+            using (var verifiedLate = Registry.CurrentUser.OpenSubKey($@"{testNotifyKey}\1003", writable: false)!)
+                Assert((int?)verifiedLate.GetValue("IsPromoted") == 1, "Newly registered subkey is promoted to 1");
+        }
+    }
+    finally
+    {
+        Registry.CurrentUser.DeleteSubKeyTree(testRegistryRoot, throwOnMissingSubKey: false);
     }
 
     Exception? uiFailure = null;
